@@ -20,7 +20,13 @@ const (
 	// "https://huggingface.co/{model_id}/resolve/{revision}/{filename}"
 	huggingFaceCoPrefix = "https://huggingface.co/%s/resolve/%s/%s"
 	// Default revision name for fetching model from Hugging Face repository
-	defaultRevision = "main"
+	defaultHFRevision = "main"
+
+	// Model Scope repository URL, in the format:
+	// "https://modelscope.cn/models/{model_id}/resolve/{revision}/{filename}"
+	modelScopeCnPrefix = "https://modelscope.cn/models/%s/resolve/%s/%s"
+	// Default revision name for fetching model from Hugging Face repository
+	defaultMSRevision = "master"
 )
 
 // supportedModelsFiles contains the set of all supported model types as keys,
@@ -33,7 +39,7 @@ var supportedModelsFiles = map[string][]string{
 	"electra": {"pytorch_model.bin", "vocab.txt", "tokenizer_config.json"},
 }
 
-// Download downloads a supported pre-trained model from huggingface.co
+// Download downloads a supported pre-trained model from huggingface.co / modelscope.cn
 // repositories.
 //
 // A model typically consists of a set of different files to be downloaded.
@@ -106,24 +112,25 @@ func (d downloader) downloadModelSpecificFiles(modelType string) error {
 }
 
 func (d downloader) downloadFile(name string) (err error) {
+	if err = d.internalDownloadFile(name, d.bucketURL); err == nil {
+		return nil
+	}
+	// Try to download from ModelScope repository as fallback
+	if errNew := d.internalDownloadFile(name, d.bucketURLModelScope); errNew == nil {
+		return nil
+	}
+	return err
+}
+
+func (d downloader) internalDownloadFile(name string, fmter func(string) string) error {
 	fPath := filepath.Join(d.modelPath, name)
 	if info, err := os.Stat(fPath); !d.overwriteIfExist && err == nil && !info.IsDir() {
 		log.Debug().Str("file", fPath).Msg("model file already exists, skipping download")
 		return nil
 	}
 
-	url := d.bucketURL(name)
+	url := fmter(name)
 	log.Debug().Str("url", url).Str("destination", fPath).Msg("downloading")
-
-	f, err := os.Create(fPath)
-	if err != nil {
-		return fmt.Errorf("error creating file %#v: %w", fPath, err)
-	}
-	defer func() {
-		if e := f.Close(); e != nil && err == nil {
-			err = fmt.Errorf("error closing file %#v: %w", fPath, e)
-		}
-	}()
 
 	resp, err := d.httpGet(url)
 	if err != nil {
@@ -143,6 +150,15 @@ func (d downloader) downloadFile(name string) (err error) {
 	prog.Start()
 	defer prog.Stop()
 
+	f, err := os.Create(fPath)
+	if err != nil {
+		return fmt.Errorf("error creating file %#v: %w", fPath, err)
+	}
+	defer func() {
+		if e := f.Close(); e != nil && err == nil {
+			err = fmt.Errorf("error closing file %#v: %w", fPath, e)
+		}
+	}()
 	_, err = io.Copy(f, io.TeeReader(resp.Body, prog))
 	if err != nil {
 		return fmt.Errorf("error downloading %#v to %#v: %w", url, fPath, err)
@@ -162,5 +178,9 @@ func (d downloader) httpGet(url string) (*http.Response, error) {
 }
 
 func (d downloader) bucketURL(fileName string) string {
-	return fmt.Sprintf(huggingFaceCoPrefix, d.modelName, defaultRevision, fileName)
+	return fmt.Sprintf(huggingFaceCoPrefix, d.modelName, defaultHFRevision, fileName)
+}
+
+func (d downloader) bucketURLModelScope(fileName string) string {
+	return fmt.Sprintf(modelScopeCnPrefix, d.modelName, defaultMSRevision, fileName)
 }
